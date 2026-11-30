@@ -100,3 +100,9 @@ PowerShell as administrator:
 powershell -ExecutionPolicy Bypass -File <path>\LangSwitch\uninstall.ps1
 ```
 Then sign out and in again: Ctrl+Shift is handled by Windows again.
+
+---
+
+## Ліцензія / License
+
+MIT, див. / see [LICENSE](LICENSE).
