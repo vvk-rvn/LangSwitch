@@ -1,0 +1,102 @@
+# LangSwitch
+
+**UA:** Перемикання мови введення по **Ctrl+Shift** у Windows 11 без «подвійного» спрацювання, коли мова перемикається і одразу повертається назад.
+**EN:** **Ctrl+Shift** input language switch for Windows 11 without the "double switch" that flips the language and immediately back.
+
+[Українська](#українська) · [English](#english)
+
+---
+
+## Українська
+
+### Проблема
+
+У Windows 11 (перевірено на збірці 26300) Ctrl+Shift часто «не реагує»: доводиться тиснути кілька разів або утримувати. Насправді мова перемикається **двічі** і повертається на стару. Це стається, коли першим відпущено Shift, а Ctrl через 0–25 мс: друге відпускання Windows сприймає як друге натискання.
+
+Заміри (запис натискань низькорівневим хуком):
+
+| Порядок відпускання | Успішних перемикань |
+|---|---|
+| Спочатку Ctrl | 100 % |
+| Спочатку Shift, Ctrl пізніше ніж через 25 мс | ~70 % |
+| Спочатку Shift, Ctrl протягом 25 мс | **29–38 %** |
+
+### Як працює LangSwitch
+
+- Гарячу клавішу Windows Ctrl+Shift вимкнено, перемикає LangSwitch, **рівно один раз**: коли Ctrl і Shift затиснуті разом (без інших клавіш і кнопок миші) і обидві відпущені — у будь-якому порядку.
+- Ctrl+Shift+буква, Ctrl+Shift+клік тощо мову не перемикають.
+- Перемикає на наступну **мову** і запам'ятовує останню розкладку кожної мови (наприклад, українська/російська в межах однієї мови). Alt+Shift, як і раніше, перемикає розкладки всередині мови.
+- Саме перемикання робить служба введення Windows (TSF): кожній розкладці призначається прихована гаряча клавіша Ctrl+Shift+F13, F14, … (таких клавіш на клавіатурі немає), і LangSwitch «натискає» потрібну. Пряме повідомлення вікну (`WM_INPUTLANGCHANGEREQUEST`) браузери на Chromium приймали і за мить повертали стару розкладку.
+- Деякі програми (Opera, WhatsApp, SolidWorks) і далі перемикають по Ctrl+Shift самі. LangSwitch бачить це (розкладка змінилася до його перемикання) і не втручається.
+- Працює з правами адміністратора — тоді й у програмах, запущених від адміністратора.
+- Відстежує тільки Ctrl і Shift; коди інших клавіш не зберігає і не пише в журнал.
+
+### Встановлення
+
+Потрібні Windows 10/11 і .NET Framework 4.x (вже є в системі; компілятор `csc.exe` входить до нього).
+
+1. Завантажте репозиторій (або `git clone https://github.com/vvk-rvn/LangSwitch`).
+2. Відкрийте PowerShell **від імені адміністратора** і виконайте:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File <шлях>\LangSwitch\install.ps1
+   ```
+   Скрипт збере `C:\Program Files\LangSwitch\LangSwitch.exe`, вимкне Ctrl+Shift у Windows для поточного користувача і створить завдання «LangSwitch» у Планувальнику (запуск при вході, найвищі права).
+3. **Вийдіть із Windows і увійдіть знову** — до цього Windows теж обробляє Ctrl+Shift.
+
+Журнал: `C:\ProgramData\LangSwitch\langswitch.log` (лише коди розкладок, наприклад `04090409` — англійська, `04220422` — українська).
+
+### Видалення
+
+PowerShell від імені адміністратора:
+```powershell
+powershell -ExecutionPolicy Bypass -File <шлях>\LangSwitch\uninstall.ps1
+```
+Потім вийдіть і увійдіть знову — Ctrl+Shift знову обробляє Windows.
+
+---
+
+## English
+
+### The problem
+
+On Windows 11 (seen on build 26300) Ctrl+Shift often "does not react": you have to press it several times or hold it. In fact the language is switched **twice** and lands back on the old one. It happens when Shift is released first and Ctrl within 0–25 ms: Windows takes the second release as a second press.
+
+Measurements (key presses recorded with a low-level hook):
+
+| Release order | Successful switches |
+|---|---|
+| Ctrl first | 100 % |
+| Shift first, Ctrl more than 25 ms later | ~70 % |
+| Shift first, Ctrl within 25 ms | **29–38 %** |
+
+### How LangSwitch works
+
+- The Windows Ctrl+Shift hotkey is turned off and LangSwitch switches **exactly once**: when Ctrl and Shift are held together (no other key or mouse button in between) and both are released, in any order.
+- Ctrl+Shift+letter, Ctrl+Shift+click and the like do not switch.
+- It moves to the next **language** and remembers the last layout of each language (e.g. Ukrainian/Russian under one language). Alt+Shift still switches layouts inside a language.
+- The switch itself is done by the Windows input service (TSF): every layout gets a hidden hotkey Ctrl+Shift+F13, F14, … (keys a keyboard does not have) and LangSwitch presses the one it needs. A direct message to the window (`WM_INPUTLANGCHANGEREQUEST`) was taken by Chromium browsers and reverted a moment later.
+- Some apps (Opera, WhatsApp, SolidWorks) still switch on Ctrl+Shift by themselves. LangSwitch sees that (the layout changed before its own switch) and stays out.
+- Runs elevated, so it also works in apps started as administrator.
+- Tracks only Ctrl and Shift; codes of other keys are never stored or logged.
+
+### Install
+
+Needs Windows 10/11 and .NET Framework 4.x (already part of Windows; its compiler `csc.exe` is used).
+
+1. Download the repository (or `git clone https://github.com/vvk-rvn/LangSwitch`).
+2. Open PowerShell **as administrator** and run:
+   ```powershell
+   powershell -ExecutionPolicy Bypass -File <path>\LangSwitch\install.ps1
+   ```
+   The script builds `C:\Program Files\LangSwitch\LangSwitch.exe`, turns off Ctrl+Shift in Windows for the current user and creates the Task Scheduler task "LangSwitch" (at logon, highest privileges).
+3. **Sign out and sign in again**: until then Windows handles Ctrl+Shift too.
+
+Log: `C:\ProgramData\LangSwitch\langswitch.log` (layout codes only, e.g. `04090409` English, `04220422` Ukrainian).
+
+### Uninstall
+
+PowerShell as administrator:
+```powershell
+powershell -ExecutionPolicy Bypass -File <path>\LangSwitch\uninstall.ps1
+```
+Then sign out and in again: Ctrl+Shift is handled by Windows again.
