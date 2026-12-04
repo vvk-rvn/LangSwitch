@@ -28,6 +28,7 @@
 - Перемикає на наступну **мову** і запам'ятовує останню розкладку кожної мови (наприклад, українська/російська в межах однієї мови). Alt+Shift, як і раніше, перемикає розкладки всередині мови.
 - Саме перемикання робить служба введення Windows (TSF): кожній розкладці призначається прихована гаряча клавіша Ctrl+Shift+F13, F14, … (таких клавіш на клавіатурі немає), і LangSwitch «натискає» потрібну. Пряме повідомлення вікну (`WM_INPUTLANGCHANGEREQUEST`) браузери на Chromium приймали і за мить повертали стару розкладку.
 - Деякі програми (Opera, WhatsApp, SolidWorks) і далі перемикають по Ctrl+Shift самі. LangSwitch бачить це (розкладка змінилася до його перемикання) і не втручається.
+- Якщо програма зайнята і застосовує зміну мови із запізненням (у Claude desktop бувало до 8 с), LangSwitch до 3 с вважає поточною запитану розкладку, тож наступний Ctrl+Shift не вибере не ту мову.
 - Працює з правами адміністратора — тоді й у програмах, запущених від адміністратора.
 - Відстежує тільки Ctrl і Shift; коди інших клавіш не зберігає і не пише в журнал.
 
@@ -76,6 +77,7 @@ Measurements (key presses recorded with a low-level hook):
 - It moves to the next **language** and remembers the last layout of each language (e.g. Ukrainian/Russian under one language). Alt+Shift still switches layouts inside a language.
 - The switch itself is done by the Windows input service (TSF): every layout gets a hidden hotkey Ctrl+Shift+F13, F14, … (keys a keyboard does not have) and LangSwitch presses the one it needs. A direct message to the window (`WM_INPUTLANGCHANGEREQUEST`) was taken by Chromium browsers and reverted a moment later.
 - Some apps (Opera, WhatsApp, SolidWorks) still switch on Ctrl+Shift by themselves. LangSwitch sees that (the layout changed before its own switch) and stays out.
+- When a busy app applies the language change late (Claude desktop took up to 8 s), LangSwitch counts the requested layout as current for up to 3 s, so the next Ctrl+Shift does not pick the wrong language.
 - Runs elevated, so it also works in apps started as administrator.
 - Tracks only Ctrl and Shift; codes of other keys are never stored or logged.
 

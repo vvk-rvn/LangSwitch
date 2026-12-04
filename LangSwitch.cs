@@ -309,11 +309,15 @@ static class LangSwitch
             Log("SendInput failed, error " + Marshal.GetLastWin32Error());
     }
 
-    // Check after a switch: within 300 ms the window must show the requested layout; once, at
-    // 150 ms, press the hotkey again. Only logged, so failures can be found later.
-    // UA: Перевірка після перемикання: за 300 мс вікно має показати запитану розкладку; один раз,
-    // на 150 мс, гаряча клавіша натискається ще раз. Лише в журнал, щоб збої можна було знайти потім.
-    const int CheckTicks = 10;
+    // Check after a switch: wait up to 3 s for the window to show the requested layout; once, at
+    // 150 ms, press the hotkey again. Until then the requested layout counts as current
+    // (CurrentLayout), so a busy app that applies the change late (Claude desktop applied it
+    // up to 8 s late, 2026-12-04) does not make the next Ctrl+Shift pick the wrong language.
+    // UA: Перевірка після перемикання: до 3 с чекаємо, поки вікно покаже запитану розкладку; один раз,
+    // на 150 мс, гаряча клавіша натискається ще раз. До того поточною вважається запитана розкладка
+    // (CurrentLayout), тож зайнята програма, яка застосовує зміну пізно (Claude desktop - до 8 с,
+    // 2026-12-04), не змусить наступний Ctrl+Shift вибрати не ту мову.
+    const int CheckTicks = 100;
     static readonly System.Windows.Forms.Timer check = CreateCheck();
     static IntPtr wantHkl;
     static uint wantTid;
@@ -327,9 +331,13 @@ static class LangSwitch
             uint pid;
             if (GetWindowThreadProcessId(GetForegroundWindow(), out pid) != wantTid) { t.Stop(); return; }
             IntPtr now = GetKeyboardLayout(wantTid);
-            if (now == wantHkl) { t.Stop(); return; }
+            if (now == wantHkl)
+            {
+                if (CheckTicks - checksLeft > 10) Log("  applied after " + (CheckTicks - checksLeft) * 30 + " ms");
+                t.Stop(); return;
+            }
             checksLeft--;
-            if (checksLeft == CheckTicks / 2) { PressHotkey(wantHkl); Log("  not applied in 150 ms, pressed again"); }
+            if (checksLeft == CheckTicks - 5) { PressHotkey(wantHkl); Log("  not applied in 150 ms, pressed again"); }
             if (checksLeft <= 0) { Log("  FAILED, window still " + ((long)now).ToString("X8")); t.Stop(); }
         };
         return t;
