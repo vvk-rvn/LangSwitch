@@ -29,6 +29,7 @@
 - Саме перемикання робить служба введення Windows (TSF): кожній розкладці призначається прихована гаряча клавіша Ctrl+Shift+F13, F14, … (таких клавіш на клавіатурі немає), і LangSwitch «натискає» потрібну. Пряме повідомлення вікну (`WM_INPUTLANGCHANGEREQUEST`) браузери на Chromium приймали і за мить повертали стару розкладку.
 - Деякі програми (Opera, WhatsApp, SolidWorks) і далі перемикають по Ctrl+Shift самі. LangSwitch бачить це (розкладка змінилася до його перемикання) і не втручається.
 - Якщо програма зайнята і застосовує зміну мови із запізненням (у Claude desktop бувало до 8 с), LangSwitch до 3 с вважає поточною запитану розкладку, тож наступний Ctrl+Shift не вибере не ту мову.
+- Тримає гарячу клавішу Windows вимкненою: зміна списку мов (Параметри, `Set-WinUserLanguageList`, скрипти при вході) може знову ввімкнути Ctrl+Shift у Windows, і тоді в «повільних» програмах (Claude desktop) мова перемикається двічі. LangSwitch перевіряє це на старті і кожні 30 с, повертає налаштування і застосовує одразу (`SPI_SETLANGTOGGLE`), у журналі — рядок `WINDOWS HOTKEY WAS ON AGAIN`. Свої приховані гарячі клавіші перепризначає, коли змінився список розкладок.
 - Працює з правами адміністратора — тоді й у програмах, запущених від адміністратора.
 - Відстежує тільки Ctrl і Shift; коди інших клавіш не зберігає і не пише в журнал.
 
@@ -42,7 +43,7 @@
    powershell -ExecutionPolicy Bypass -File <шлях>\LangSwitch\install.ps1
    ```
    Скрипт збере `C:\Program Files\LangSwitch\LangSwitch.exe`, вимкне Ctrl+Shift у Windows для поточного користувача і створить завдання «LangSwitch» у Планувальнику (запуск при вході, найвищі права).
-3. **Вийдіть із Windows і увійдіть знову** — до цього Windows теж обробляє Ctrl+Shift.
+3. LangSwitch одразу вимикає Ctrl+Shift у Windows. Якщо мова все ж перемикається двічі — вийдіть із Windows і увійдіть знову.
 
 Журнал: `C:\ProgramData\LangSwitch\langswitch.log` (лише коди розкладок, наприклад `04090409` — англійська, `04220422` — українська).
 
@@ -78,6 +79,7 @@ Measurements (key presses recorded with a low-level hook):
 - The switch itself is done by the Windows input service (TSF): every layout gets a hidden hotkey Ctrl+Shift+F13, F14, … (keys a keyboard does not have) and LangSwitch presses the one it needs. A direct message to the window (`WM_INPUTLANGCHANGEREQUEST`) was taken by Chromium browsers and reverted a moment later.
 - Some apps (Opera, WhatsApp, SolidWorks) still switch on Ctrl+Shift by themselves. LangSwitch sees that (the layout changed before its own switch) and stays out.
 - When a busy app applies the language change late (Claude desktop took up to 8 s), LangSwitch counts the requested layout as current for up to 3 s, so the next Ctrl+Shift does not pick the wrong language.
+- Keeps the Windows hotkey off: changing the language list (Settings, `Set-WinUserLanguageList`, logon scripts) can turn Windows' Ctrl+Shift back on, and then "slow" apps (Claude desktop) get switched twice. LangSwitch checks at start and every 30 s, puts the setting back and applies it at once (`SPI_SETLANGTOGGLE`); the log then shows `WINDOWS HOTKEY WAS ON AGAIN`. It re-assigns its hidden hotkeys when the layout list changes.
 - Runs elevated, so it also works in apps started as administrator.
 - Tracks only Ctrl and Shift; codes of other keys are never stored or logged.
 
@@ -91,7 +93,7 @@ Needs Windows 10/11 and .NET Framework 4.x (already part of Windows; its compile
    powershell -ExecutionPolicy Bypass -File <path>\LangSwitch\install.ps1
    ```
    The script builds `C:\Program Files\LangSwitch\LangSwitch.exe`, turns off Ctrl+Shift in Windows for the current user and creates the Task Scheduler task "LangSwitch" (at logon, highest privileges).
-3. **Sign out and sign in again**: until then Windows handles Ctrl+Shift too.
+3. LangSwitch turns off Windows' Ctrl+Shift at once. If the language still switches twice, sign out and sign in again.
 
 Log: `C:\ProgramData\LangSwitch\langswitch.log` (layout codes only, e.g. `04090409` English, `04220422` Ukrainian).
 

@@ -43,6 +43,23 @@
 //     відпускання: якщо вона вже змінилася, перемкнула сама програма, і LangSwitch нічого не робить
 //     (інакше мову було б перемкнуто двічі, назад на стару).
 //
+// EN: The Windows hotkey can come back on by itself: changing the language list (Settings, or
+//     Set-WinUserLanguageList, e.g. a logon script) may rewrite "Keyboard Layout\Toggle". Then Windows
+//     switches on Ctrl+Shift too; in fast apps it wins the 40 ms race above, in a busy app (Claude
+//     desktop) it applies late, both switch and the language goes back (2026-12-05: most switches
+//     logged "switched by the app itself", even in powershell). So the program keeps the Windows
+//     hotkey off: it checks the registry at start and every 30 s, sets it back to 3 if needed and
+//     applies it at once with SPI_SETLANGTOGGLE (no sign-out needed). It also re-assigns its hidden
+//     hotkeys when the layout list changes.
+// UA: Гаряча клавіша Windows може ввімкнутися знову сама: зміна списку мов (Параметри або
+//     Set-WinUserLanguageList, наприклад, скрипт при вході) може переписати "Keyboard Layout\Toggle".
+//     Тоді Windows теж перемикає по Ctrl+Shift; у швидких програмах вона встигає за 40 мс, а в
+//     зайнятій (Claude desktop) застосовує пізно, перемикають обидві, і мова повертається назад
+//     (2026-12-05: більшість перемикань у журналі "switched by the app itself", навіть у powershell).
+//     Тому програма тримає гарячу клавішу Windows вимкненою: перевіряє реєстр на старті й кожні 30 с,
+//     за потреби повертає 3 і застосовує одразу через SPI_SETLANGTOGGLE (без виходу з Windows).
+//     Також перепризначає свої приховані гарячі клавіші, коли змінився список розкладок.
+//
 // EN: Run elevated (Task Scheduler, highest privileges), otherwise it neither sees keys nor can
 //     switch in windows of elevated apps. install.ps1 / uninstall.ps1 set this up and undo it.
 //     Log: %ProgramData%\LangSwitch\langswitch.log (layout codes only). Not in AppData:
@@ -87,6 +104,8 @@ static class LangSwitch
     [DllImport("user32.dll")] static extern int GetKeyboardLayoutList(int n, [Out] IntPtr[] list);
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
     [DllImport("imm32.dll")] static extern bool ImmSetHotKey(uint id, uint mods, uint vk, IntPtr hkl);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint action, uint uiParam, IntPtr pv, uint winIni);
+    const uint SPI_SETLANGTOGGLE = 0x5B;
 
     const int WH_KEYBOARD_LL = 13, WH_MOUSE_LL = 14;
     const uint LLKHF_INJECTED = 0x10, LLKHF_UP = 0x80;
@@ -151,6 +170,8 @@ static class LangSwitch
                 .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator));
         if (kbHook == IntPtr.Zero) return 2;
         AssignHotkeys(Layouts());
+        KeepWindowsHotkeyOff(Reload.Always);
+        guard.Start();
 
         ThreadPool.RegisterWaitForSingleObject(quit, (s, t) => ui.BeginInvoke((Action)Application.Exit), null, -1, true);
         Application.Run();
@@ -184,6 +205,73 @@ static class LangSwitch
             parts.Add(((long)list[i]).ToString("X8") + "=F" + (13 + i) + (ok ? "" : "(failed)"));
         }
         Log("hotkeys " + string.Join(" ", parts));
+        assignedList = ListKey(list);
+    }
+
+    static string assignedList = "";
+    static string ListKey(IntPtr[] list)
+    {
+        var s = new List<string>();
+        foreach (var h in list) s.Add(((long)h).ToString("X"));
+        return string.Join(",", s);
+    }
+
+    // Re-assign the hidden hotkeys if the layout list changed (e.g. a logon script re-applied it).
+    // UA: Перепризначити приховані гарячі клавіші, якщо список розкладок змінився (наприклад, його перезастосував скрипт при вході).
+    static void RefreshHotkeys(IntPtr[] list)
+    {
+        bool known = ListKey(list) == assignedList;
+        foreach (var h in list) if (!keyOfLayout.ContainsKey(h) && keyOfLayout.Count < MaxLayouts) known = false;
+        if (!known) AssignHotkeys(list);
+    }
+
+    // Keep the Windows Ctrl+Shift / Alt+Shift language hotkey off ("Hotkey" and "Language Hotkey" = 3;
+    // "Layout Hotkey" is left alone). SPI_SETLANGTOGGLE makes Windows re-read them at once.
+    // When the registry is already right: Always - re-read anyway (at start, it may not be applied yet);
+    // Limited - at most every 10 min (an app "switched by itself"); Never - do nothing (periodic check).
+    // UA: Тримати гарячу клавішу мови Windows вимкненою ("Hotkey" і "Language Hotkey" = 3; "Layout Hotkey"
+    // не чіпаємо). SPI_SETLANGTOGGLE змушує Windows одразу перечитати їх. Коли в реєстрі вже правильно:
+    // Always - все одно перечитати (на старті могло ще не застосуватися); Limited - не частіше ніж раз
+    // на 10 хв (програма "перемкнула сама"); Never - нічого не робити (періодична перевірка).
+    enum Reload { Never, Limited, Always }
+    static DateTime lastReload = DateTime.MinValue;
+    static void KeepWindowsHotkeyOff(Reload reload)
+    {
+        try
+        {
+            string hk, lhk;
+            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Keyboard Layout\Toggle"))
+            {
+                hk = Convert.ToString(key.GetValue("Hotkey"));
+                lhk = Convert.ToString(key.GetValue("Language Hotkey"));
+                if (hk == "3" && lhk == "3")
+                {
+                    if (reload == Reload.Never) return;
+                    if (reload == Reload.Limited && DateTime.Now - lastReload < TimeSpan.FromMinutes(10)) return;
+                }
+                else
+                {
+                    key.SetValue("Hotkey", "3", Microsoft.Win32.RegistryValueKind.String);
+                    key.SetValue("Language Hotkey", "3", Microsoft.Win32.RegistryValueKind.String);
+                }
+            }
+            bool ok = SystemParametersInfo(SPI_SETLANGTOGGLE, 0, IntPtr.Zero, 0);
+            lastReload = DateTime.Now;
+            string was = "Hotkey=" + (hk == "" ? "none" : hk) + ", Language Hotkey=" + (lhk == "" ? "none" : lhk);
+            if (hk == "3" && lhk == "3")
+                Log("windows hotkey off (" + was + "), reloaded" + (ok ? "" : " - FAILED, error " + Marshal.GetLastWin32Error()));
+            else
+                Log("WINDOWS HOTKEY WAS ON AGAIN (" + was + "), set to 3 and reloaded" + (ok ? "" : " - FAILED, error " + Marshal.GetLastWin32Error()));
+        }
+        catch (Exception e) { Log("hotkey guard error: " + e.Message); }
+    }
+
+    static readonly System.Windows.Forms.Timer guard = CreateGuard();
+    static System.Windows.Forms.Timer CreateGuard()
+    {
+        var t = new System.Windows.Forms.Timer { Interval = 30000 };
+        t.Tick += (s, e) => { KeepWindowsHotkeyOff(Reload.Never); RefreshHotkeys(Layouts()); };
+        return t;
     }
 
     static IntPtr KeyboardCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -265,12 +353,13 @@ static class LangSwitch
             {
                 lastLayoutOfLang[(int)((long)armLayout & 0xFFFF)] = armLayout;
                 Log(app + ": " + ((long)armLayout).ToString("X8") + " -> " + ((long)cur).ToString("X8") + " switched by the app itself, nothing to do");
+                // Maybe it was Windows, not the app: make sure its hotkey is off.
+                // UA: Можливо, це була Windows, а не програма: переконатися, що її гарячу клавішу вимкнено.
+                KeepWindowsHotkeyOff(Reload.Limited);
                 return;
             }
             var list = Layouts();
-            bool known = true;
-            foreach (var h in list) if (!keyOfLayout.ContainsKey(h) && keyOfLayout.Count < MaxLayouts) known = false;
-            if (!known) AssignHotkeys(list);
+            RefreshHotkeys(list);
 
             int curLang = (int)((long)cur & 0xFFFF);
             lastLayoutOfLang[curLang] = cur;
