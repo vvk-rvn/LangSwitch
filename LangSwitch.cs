@@ -379,8 +379,7 @@ static class LangSwitch
             else foreach (var h in list) if (((long)h & 0xFFFF) == next) { hkl = h; break; }
 
             PressHotkey(hkl);
-            wantHkl = hkl; wantTid = tid; checksLeft = CheckTicks;
-            check.Stop(); check.Start();
+            StartCheck(cur, hkl, tid);
             Log(app + ": " + ((long)cur).ToString("X8") + " -> " + ((long)hkl).ToString("X8"));
         }
         catch (Exception e) { Log("error: " + e.Message); }
@@ -400,19 +399,42 @@ static class LangSwitch
             Log("SendInput failed, error " + Marshal.GetLastWin32Error());
     }
 
-    // Check after a switch: wait up to 3 s for the window to show the requested layout; once, at
-    // 150 ms, press the hotkey again. Until then the requested layout counts as current
-    // (CurrentLayout), so a busy app that applies the change late (Claude desktop applied it
-    // up to 8 s late, 2026-12-04) does not make the next Ctrl+Shift pick the wrong language.
-    // UA: Перевірка після перемикання: до 3 с чекаємо, поки вікно покаже запитану розкладку; один раз,
-    // на 150 мс, гаряча клавіша натискається ще раз. До того поточною вважається запитана розкладка
-    // (CurrentLayout), тож зайнята програма, яка застосовує зміну пізно (Claude desktop - до 8 с,
-    // 2026-12-04), не змусить наступний Ctrl+Shift вибрати не ту мову.
-    const int CheckTicks = 100;
+    // Check after a switch, up to 3 s. Until it ends the requested layout counts as current
+    // (CurrentLayout), so a busy app that applies the change late does not make the next Ctrl+Shift
+    // pick the wrong language.
+    // - The window shows the requested layout: done.
+    // - It shows another layout of the requested LANGUAGE: the app chose it; accepted, nothing more is
+    //   pressed. Pressing the hotkey again here flips to the other layout of that language: in Claude
+    //   desktop "EN -> RU under Ukrainian" ended on Ukrainian Enhanced and the reverse, every time,
+    //   when the hotkey was pressed a second time at 150 ms (2026-12-04 .. 12-07).
+    // - Still the old language at 600 ms: the hotkey is pressed once more.
+    // Every change seen during the check is logged with its time, to see how slow an app is.
+    // UA: Перевірка після перемикання, до 3 с. Доки вона триває, поточною вважається запитана розкладка
+    // (CurrentLayout), тож зайнята програма, яка застосовує зміну пізно, не змусить наступний Ctrl+Shift
+    // вибрати не ту мову.
+    // - Вікно показує запитану розкладку: готово.
+    // - Показує іншу розкладку запитаної МОВИ: її вибрала програма; приймаємо, більше нічого не тиснемо.
+    //   Повторне натискання тут перемикає на іншу розкладку цієї мови: у Claude desktop "EN -> RU під
+    //   українською" щоразу закінчувалося на Ukrainian Enhanced і навпаки, коли гаряча клавіша
+    //   натискалася вдруге на 150 мс (2026-12-04 .. 12-07).
+    // - На 600 мс досі стара мова: гаряча клавіша натискається ще раз.
+    // Кожна зміна під час перевірки пишеться в журнал із часом, щоб бачити, наскільки програма повільна.
+    const int CheckMs = 3000, RetryMs = 600;
     static readonly System.Windows.Forms.Timer check = CreateCheck();
-    static IntPtr wantHkl;
+    static readonly Stopwatch checkClock = new Stopwatch();
+    static IntPtr wantHkl, fromHkl, seenHkl;
     static uint wantTid;
-    static int checksLeft;
+    static bool retried;
+
+    static int Lang(IntPtr hkl) { return (int)((long)hkl & 0xFFFF); }
+    static string Hex(IntPtr hkl) { return ((long)hkl).ToString("X8"); }
+
+    static void StartCheck(IntPtr from, IntPtr want, uint tid)
+    {
+        fromHkl = from; seenHkl = from; wantHkl = want; wantTid = tid; retried = false;
+        checkClock.Restart();
+        check.Stop(); check.Start();
+    }
 
     static System.Windows.Forms.Timer CreateCheck()
     {
@@ -421,15 +443,28 @@ static class LangSwitch
         {
             uint pid;
             if (GetWindowThreadProcessId(GetForegroundWindow(), out pid) != wantTid) { t.Stop(); return; }
+            long ms = checkClock.ElapsedMilliseconds;
             IntPtr now = GetKeyboardLayout(wantTid);
-            if (now == wantHkl)
+            if (now != seenHkl)
             {
-                if (CheckTicks - checksLeft > 10) Log("  applied after " + (CheckTicks - checksLeft) * 30 + " ms");
-                t.Stop(); return;
+                seenHkl = now;
+                if (now != wantHkl || ms > 150) Log("  +" + ms + " ms: window " + Hex(now));
             }
-            checksLeft--;
-            if (checksLeft == CheckTicks - 5) { PressHotkey(wantHkl); Log("  not applied in 150 ms, pressed again"); }
-            if (checksLeft <= 0) { Log("  FAILED, window still " + ((long)now).ToString("X8")); t.Stop(); }
+            if (now == wantHkl) { t.Stop(); return; }
+            if (Lang(now) == Lang(wantHkl))
+            {
+                // Right language, the app picked the layout: wait a little in case it settles, then accept.
+                // UA: Мова правильна, розкладку вибрала програма: трохи чекаємо, раптом зміниться, потім приймаємо.
+                if (ms >= RetryMs) { Log("  language OK, the app keeps layout " + Hex(now)); t.Stop(); }
+                return;
+            }
+            if (!retried && ms >= RetryMs && Lang(now) == Lang(fromHkl))
+            {
+                retried = true;
+                PressHotkey(wantHkl);
+                Log("  not applied in " + ms + " ms, pressed again");
+            }
+            if (ms >= CheckMs) { Log("  FAILED, window still " + Hex(now)); t.Stop(); }
         };
         return t;
     }
