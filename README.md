@@ -44,7 +44,7 @@
    ```powershell
    powershell -ExecutionPolicy Bypass -File <шлях>\LangSwitch\install.ps1
    ```
-   Скрипт збере `C:\Program Files\LangSwitch\LangSwitch.exe`, вимкне Ctrl+Shift у Windows для поточного користувача і створить завдання «LangSwitch» у Планувальнику (запуск при вході, найвищі права).
+   Скрипт збере `C:\Program Files\LangSwitch\LangSwitch.exe`, вимкне Ctrl+Shift у Windows для поточного користувача і створить завдання «LangSwitch» у Планувальнику (запуск при вході, найвищі права; перезапуск через 3 с після розблокування, зміни користувача чи віддаленого підключення: після зміни сеансу Windows скидає приховані гарячі клавіші LangSwitch).
 3. LangSwitch одразу вимикає Ctrl+Shift у Windows. Якщо мова все ж перемикається двічі — вийдіть із Windows і увійдіть знову.
 
 Журнал: `C:\ProgramData\LangSwitch\langswitch.log` (лише коди розкладок, наприклад `04090409` — англійська, `04220422` — українська).
@@ -96,7 +96,7 @@ Needs Windows 10/11 and .NET Framework 4.x (already part of Windows; its compile
    ```powershell
    powershell -ExecutionPolicy Bypass -File <path>\LangSwitch\install.ps1
    ```
-   The script builds `C:\Program Files\LangSwitch\LangSwitch.exe`, turns off Ctrl+Shift in Windows for the current user and creates the Task Scheduler task "LangSwitch" (at logon, highest privileges).
+   The script builds `C:\Program Files\LangSwitch\LangSwitch.exe`, turns off Ctrl+Shift in Windows for the current user and creates the Task Scheduler task "LangSwitch" (at logon, highest privileges; restarted 3 s after unlock, switching back to the user or a remote connect: after a session change Windows drops LangSwitch's hidden hotkeys).
 3. LangSwitch turns off Windows' Ctrl+Shift at once. If the language still switches twice, sign out and sign in again.
 
 Log: `C:\ProgramData\LangSwitch\langswitch.log` (layout codes only, e.g. `04090409` English, `04220422` Ukrainian).

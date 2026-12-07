@@ -185,7 +185,14 @@ static class LangSwitch
 
         bool first;
         var single = new Mutex(true, "LangSwitch_Running", out first);
-        if (!first) return 1;
+        // The task restarts us after a session change by stopping the old copy (install.ps1); give it
+        // up to 5 s to go away instead of exiting at once. / UA: Завдання перезапускає нас після зміни
+        // сеансу, зупиняючи стару копію (install.ps1); даємо їй до 5 с завершитися, а не виходимо одразу.
+        if (!first)
+        {
+            try { if (!single.WaitOne(5000)) return 1; }
+            catch (AbandonedMutexException) { }
+        }
 
         string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "LangSwitch");
         Directory.CreateDirectory(dir);

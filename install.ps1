@@ -11,8 +11,15 @@
 #   (папка лише для адміністраторів, тож програма без прав не підмінить файл завдання з найвищими правами);
 # - turns off the Windows Ctrl+Shift hotkey for this user (takes effect after sign-out / sign-in);
 #   UA: вимикає гарячу клавішу Windows Ctrl+Shift для цього користувача (діє після виходу і повторного входу);
-# - registers the task "LangSwitch": at logon, highest privileges (needed to work in elevated apps).
-#   UA: створює завдання "LangSwitch": при вході, з найвищими правами (потрібно для програм, запущених від адміністратора).
+# - registers the task "LangSwitch": at logon, highest privileges (needed to work in elevated apps);
+#   it also restarts LangSwitch 3 s after unlock / switch back to this user / remote connect:
+#   after a session change Windows drops its hidden hotkeys and Ctrl+Shift stops working until a
+#   restart (2026-12-07). Restart = the task is run again with "StopExisting".
+#   UA: створює завдання "LangSwitch": при вході, з найвищими правами (потрібно для програм, запущених
+#   від адміністратора); воно ж перезапускає LangSwitch через 3 с після розблокування / повернення до
+#   цього користувача / віддаленого підключення: після зміни сеансу Windows скидає приховані гарячі
+#   клавіші, і Ctrl+Shift не працює до перезапуску (2026-12-07). Перезапуск = завдання запускається
+#   знову з "StopExisting".
 # Remove / UA: Видалення: uninstall.ps1
 $ErrorActionPreference = 'Stop'
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
@@ -42,10 +49,15 @@ $xml = @"
 <?xml version="1.0" encoding="UTF-16"?>
 <Task version="1.4" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
   <RegistrationInfo><Description>Ctrl+Shift input language switch without the Windows 11 double switch (https://github.com/vvk-rvn/LangSwitch)</Description></RegistrationInfo>
-  <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>$user</UserId></LogonTrigger></Triggers>
+  <Triggers>
+    <LogonTrigger><Enabled>true</Enabled><UserId>$user</UserId></LogonTrigger>
+    <SessionStateChangeTrigger><Enabled>true</Enabled><Delay>PT3S</Delay><StateChange>SessionUnlock</StateChange><UserId>$user</UserId></SessionStateChangeTrigger>
+    <SessionStateChangeTrigger><Enabled>true</Enabled><Delay>PT3S</Delay><StateChange>ConsoleConnect</StateChange><UserId>$user</UserId></SessionStateChangeTrigger>
+    <SessionStateChangeTrigger><Enabled>true</Enabled><Delay>PT3S</Delay><StateChange>RemoteConnect</StateChange><UserId>$user</UserId></SessionStateChangeTrigger>
+  </Triggers>
   <Principals><Principal id="Author"><UserId>$user</UserId><LogonType>InteractiveToken</LogonType><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
   <Settings>
-    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+    <MultipleInstancesPolicy>StopExisting</MultipleInstancesPolicy>
     <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
     <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
     <AllowHardTerminate>true</AllowHardTerminate>
