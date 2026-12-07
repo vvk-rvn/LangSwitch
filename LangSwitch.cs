@@ -108,6 +108,37 @@ static class LangSwitch
     [DllImport("imm32.dll")] static extern bool ImmSetHotKey(uint id, uint mods, uint vk, IntPtr hkl);
     [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint action, uint uiParam, IntPtr pv, uint winIni);
     const uint SPI_SETLANGTOGGLE = 0x5B;
+    [StructLayout(LayoutKind.Sequential)]
+    struct GUITHREADINFO { public int cbSize, flags; public IntPtr hwndActive, hwndFocus, hwndCapture, hwndMenuOwner, hwndMoveSize, hwndCaret; public int left, top, right, bottom; }
+    [DllImport("user32.dll")] static extern bool GetGUIThreadInfo(uint tid, ref GUITHREADINFO info);
+    [DllImport("user32.dll")] static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+    const uint WM_INPUTLANGCHANGEREQUEST = 0x50;
+
+    // The thread that gets the typing: the one of the focused window, which may be a child window of
+    // another thread or process (an embedded web view) inside the foreground window. The input language
+    // is per thread, so this is the one to read and check. 2026-12-07: in a Claude desktop chat the
+    // foreground thread switched every time while typing went on in the old language.
+    // UA: Потік, який отримує набір: потік вікна з фокусом; це може бути дочірнє вікно іншого потоку чи
+    // процесу (вбудований веб-перегляд) усередині активного вікна. Мова введення своя в кожного потоку,
+    // тож читаємо й перевіряємо саме його. 2026-12-07: у чаті Claude desktop потік активного вікна щоразу
+    // перемикався, а набір ішов старою мовою.
+    static uint FocusThread(out IntPtr focus, out uint fgTid, out uint pid)
+    {
+        IntPtr fg = GetForegroundWindow();
+        fgTid = GetWindowThreadProcessId(fg, out pid);
+        focus = IntPtr.Zero;
+        if (fg == IntPtr.Zero) return 0;
+        var gi = new GUITHREADINFO { cbSize = Marshal.SizeOf(typeof(GUITHREADINFO)) };
+        if (GetGUIThreadInfo(fgTid, ref gi) && gi.hwndFocus != IntPtr.Zero)
+        {
+            uint fpid;
+            uint ftid = GetWindowThreadProcessId(gi.hwndFocus, out fpid);
+            if (ftid != 0) { focus = gi.hwndFocus; pid = fpid; return ftid; }
+        }
+        focus = fg;
+        return fgTid;
+    }
+    static readonly HashSet<string> focusNoted = new HashSet<string>();
 
     const int WH_KEYBOARD_LL = 13, WH_MOUSE_LL = 14;
     const uint LLKHF_INJECTED = 0x10, LLKHF_UP = 0x80;
@@ -325,8 +356,8 @@ static class LangSwitch
             if (AnyCtrl && AnyShift && !spoiled && !armed)
             {
                 armed = true;
-                uint pid;
-                armTid = GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+                uint pid, fgTid; IntPtr focus;
+                armTid = FocusThread(out focus, out fgTid, out pid);
                 armLayout = CurrentLayout(armTid);
             }
         }
@@ -342,14 +373,21 @@ static class LangSwitch
     {
         try
         {
-            IntPtr fg = GetForegroundWindow();
-            if (fg == IntPtr.Zero) return;
-            uint pid;
-            uint tid = GetWindowThreadProcessId(fg, out pid);
+            uint pid, fgTid; IntPtr focus;
+            uint tid = FocusThread(out focus, out fgTid, out pid);
+            if (tid == 0) return;
 
             IntPtr cur = CurrentLayout(tid);
             string app;
             try { app = Process.GetProcessById((int)pid).ProcessName; } catch { app = "pid " + pid; }
+            if (tid != fgTid && focusNoted.Add(app))
+            {
+                uint fpid; GetWindowThreadProcessId(GetForegroundWindow(), out fpid);
+                string fgApp;
+                try { fgApp = Process.GetProcessById((int)fpid).ProcessName; } catch { fgApp = "pid " + fpid; }
+                Log(app + ": typing goes to another thread than the foreground window (" + fgApp + "), layout there "
+                    + Hex(GetKeyboardLayout(tid)) + ", foreground thread " + Hex(GetKeyboardLayout(fgTid)));
+            }
             // The app already switched by itself: do nothing. / UA: Програма вже перемкнула сама: нічого не робимо.
             if (tid == armTid && cur != armLayout)
             {
@@ -379,7 +417,7 @@ static class LangSwitch
             else foreach (var h in list) if (((long)h & 0xFFFF) == next) { hkl = h; break; }
 
             PressHotkey(hkl);
-            StartCheck(cur, hkl, tid);
+            StartCheck(cur, hkl, tid, fgTid, focus);
             Log(app + ": " + ((long)cur).ToString("X8") + " -> " + ((long)hkl).ToString("X8"));
         }
         catch (Exception e) { Log("error: " + e.Message); }
@@ -422,16 +460,17 @@ static class LangSwitch
     const int CheckMs = 3000, RetryMs = 600;
     static readonly System.Windows.Forms.Timer check = CreateCheck();
     static readonly Stopwatch checkClock = new Stopwatch();
-    static IntPtr wantHkl, fromHkl, seenHkl;
-    static uint wantTid;
-    static bool retried;
+    static IntPtr wantHkl, fromHkl, seenHkl, wantFocus;
+    static uint wantTid, wantFgTid;
+    static bool retried, posted;
 
     static int Lang(IntPtr hkl) { return (int)((long)hkl & 0xFFFF); }
     static string Hex(IntPtr hkl) { return ((long)hkl).ToString("X8"); }
 
-    static void StartCheck(IntPtr from, IntPtr want, uint tid)
+    static void StartCheck(IntPtr from, IntPtr want, uint tid, uint fgTid, IntPtr focus)
     {
-        fromHkl = from; seenHkl = from; wantHkl = want; wantTid = tid; retried = false;
+        fromHkl = from; seenHkl = from; wantHkl = want; wantTid = tid; wantFgTid = fgTid; wantFocus = focus;
+        retried = false; posted = false;
         checkClock.Restart();
         check.Stop(); check.Start();
     }
@@ -442,7 +481,7 @@ static class LangSwitch
         t.Tick += (s, e) =>
         {
             uint pid;
-            if (GetWindowThreadProcessId(GetForegroundWindow(), out pid) != wantTid) { t.Stop(); return; }
+            if (GetWindowThreadProcessId(GetForegroundWindow(), out pid) != wantFgTid) { t.Stop(); return; }
             long ms = checkClock.ElapsedMilliseconds;
             IntPtr now = GetKeyboardLayout(wantTid);
             if (now != seenHkl)
@@ -457,6 +496,15 @@ static class LangSwitch
                 // UA: Мова правильна, розкладку вибрала програма: трохи чекаємо, раптом зміниться, потім приймаємо.
                 if (ms >= RetryMs) { Log("  language OK, the app keeps layout " + Hex(now)); t.Stop(); }
                 return;
+            }
+            // Typing goes to a child window of another thread and it has not switched in 150 ms: ask that
+            // window directly. / UA: Набір іде в дочірнє вікно іншого потоку, і воно не перемкнулося за
+            // 150 мс: просимо це вікно напряму.
+            if (!posted && ms >= 150 && wantTid != wantFgTid && Lang(now) == Lang(fromHkl))
+            {
+                posted = true;
+                PostMessage(wantFocus, WM_INPUTLANGCHANGEREQUEST, IntPtr.Zero, wantHkl);
+                Log("  focus window not switched in " + ms + " ms, sent it WM_INPUTLANGCHANGEREQUEST");
             }
             if (!retried && ms >= RetryMs && Lang(now) == Lang(fromHkl))
             {
