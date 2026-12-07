@@ -43,6 +43,25 @@
 //     відпускання: якщо вона вже змінилася, перемкнула сама програма, і LangSwitch нічого не робить
 //     (інакше мову було б перемкнуто двічі, назад на стару).
 //
+// EN: The Windows hotkey can come back on by itself: changing the language list (Settings, or
+//     Set-WinUserLanguageList, e.g. a logon script) may rewrite "Keyboard Layout\Toggle". Then Windows
+//     switches on Ctrl+Shift too; in fast apps it wins the 40 ms race above, in a busy app (Claude
+//     desktop) it applies late, both switch and the language goes back (2026-12-05: most switches
+//     logged "switched by the app itself", even in powershell; the registry still said 3, Windows
+//     had loaded another value). So the program keeps the Windows hotkey off: at start, every 10 s
+//     and after an app "switched by itself" it sets the registry back to 3 if needed and makes Windows
+//     re-read it with SPI_SETLANGTOGGLE (no sign-out needed). It also re-assigns its hidden hotkeys
+//     when the layout list changes.
+// UA: Гаряча клавіша Windows може ввімкнутися знову сама: зміна списку мов (Параметри або
+//     Set-WinUserLanguageList, наприклад, скрипт при вході) може переписати "Keyboard Layout\Toggle".
+//     Тоді Windows теж перемикає по Ctrl+Shift; у швидких програмах вона встигає за 40 мс, а в
+//     зайнятій (Claude desktop) застосовує пізно, перемикають обидві, і мова повертається назад
+//     (2026-12-05: більшість перемикань у журналі "switched by the app itself", навіть у powershell;
+//     у реєстрі при цьому було 3, а Windows завантажила інше значення). Тому програма тримає гарячу
+//     клавішу Windows вимкненою: на старті, кожні 10 с і після "перемкнула сама" за потреби повертає 3
+//     у реєстрі й змушує Windows перечитати його через SPI_SETLANGTOGGLE (без виходу з Windows).
+//     Також перепризначає свої приховані гарячі клавіші, коли змінився список розкладок.
+//
 // EN: Run elevated (Task Scheduler, highest privileges), otherwise it neither sees keys nor can
 //     switch in windows of elevated apps. install.ps1 / uninstall.ps1 set this up and undo it.
 //     Log: %ProgramData%\LangSwitch\langswitch.log (layout codes only). Not in AppData:
@@ -87,6 +106,8 @@ static class LangSwitch
     [DllImport("user32.dll")] static extern int GetKeyboardLayoutList(int n, [Out] IntPtr[] list);
     [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint n, INPUT[] inputs, int size);
     [DllImport("imm32.dll")] static extern bool ImmSetHotKey(uint id, uint mods, uint vk, IntPtr hkl);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint action, uint uiParam, IntPtr pv, uint winIni);
+    const uint SPI_SETLANGTOGGLE = 0x5B;
 
     const int WH_KEYBOARD_LL = 13, WH_MOUSE_LL = 14;
     const uint LLKHF_INJECTED = 0x10, LLKHF_UP = 0x80;
@@ -151,6 +172,8 @@ static class LangSwitch
                 .IsInRole(System.Security.Principal.WindowsBuiltInRole.Administrator));
         if (kbHook == IntPtr.Zero) return 2;
         AssignHotkeys(Layouts());
+        KeepWindowsHotkeyOff(true);
+        guard.Start();
 
         ThreadPool.RegisterWaitForSingleObject(quit, (s, t) => ui.BeginInvoke((Action)Application.Exit), null, -1, true);
         Application.Run();
@@ -184,6 +207,73 @@ static class LangSwitch
             parts.Add(((long)list[i]).ToString("X8") + "=F" + (13 + i) + (ok ? "" : "(failed)"));
         }
         Log("hotkeys " + string.Join(" ", parts));
+        assignedList = ListKey(list);
+    }
+
+    static string assignedList = "";
+    static string ListKey(IntPtr[] list)
+    {
+        var s = new List<string>();
+        foreach (var h in list) s.Add(((long)h).ToString("X"));
+        return string.Join(",", s);
+    }
+
+    // Re-assign the hidden hotkeys if the layout list changed (e.g. a logon script re-applied it).
+    // UA: Перепризначити приховані гарячі клавіші, якщо список розкладок змінився (наприклад, його перезастосував скрипт при вході).
+    static void RefreshHotkeys(IntPtr[] list)
+    {
+        bool known = ListKey(list) == assignedList;
+        foreach (var h in list) if (!keyOfLayout.ContainsKey(h) && keyOfLayout.Count < MaxLayouts) known = false;
+        if (!known) AssignHotkeys(list);
+    }
+
+    // Keep the Windows Ctrl+Shift / Alt+Shift language hotkey off ("Hotkey" and "Language Hotkey" = 3;
+    // "Layout Hotkey" is left alone) and make Windows re-read them with SPI_SETLANGTOGGLE every time.
+    // The re-read matters more than the registry: on 2026-12-05 the registry already said 3, yet Windows
+    // still switched on Ctrl+Shift until the re-read (the setting it had loaded was different, most
+    // likely after the language list was re-applied at logon). The call is cheap, so it is made at
+    // start, every 10 s and after an app "switched by itself"; the log gets a line only at start and
+    // when the registry had to be corrected.
+    // UA: Тримати гарячу клавішу мови Windows вимкненою ("Hotkey" і "Language Hotkey" = 3; "Layout Hotkey"
+    // не чіпаємо) і щоразу змушувати Windows перечитати їх через SPI_SETLANGTOGGLE. Перечитування
+    // важливіше за реєстр: 2026-12-05 у реєстрі вже було 3, а Windows і далі перемикала по Ctrl+Shift,
+    // доки не перечитала (завантажене в неї налаштування було іншим, найімовірніше після повторного
+    // застосування списку мов при вході). Виклик дешевий, тому робиться на старті, кожні 10 с і після
+    // того, як програма "перемкнула сама"; у журнал - лише на старті та коли реєстр довелося виправити.
+    static void KeepWindowsHotkeyOff(bool logAlways)
+    {
+        try
+        {
+            string hk, lhk;
+            bool fixedReg = false;
+            using (var key = Microsoft.Win32.Registry.CurrentUser.CreateSubKey(@"Keyboard Layout\Toggle"))
+            {
+                hk = Convert.ToString(key.GetValue("Hotkey"));
+                lhk = Convert.ToString(key.GetValue("Language Hotkey"));
+                if (hk != "3" || lhk != "3")
+                {
+                    key.SetValue("Hotkey", "3", Microsoft.Win32.RegistryValueKind.String);
+                    key.SetValue("Language Hotkey", "3", Microsoft.Win32.RegistryValueKind.String);
+                    fixedReg = true;
+                }
+            }
+            bool ok = SystemParametersInfo(SPI_SETLANGTOGGLE, 0, IntPtr.Zero, 0);
+            if (!ok || fixedReg || logAlways)
+            {
+                string was = "Hotkey=" + (hk == "" ? "none" : hk) + ", Language Hotkey=" + (lhk == "" ? "none" : lhk);
+                Log((fixedReg ? "WINDOWS HOTKEY WAS ON AGAIN (" + was + "), set to 3 and reloaded" : "windows hotkey off (" + was + "), reloaded")
+                    + (ok ? "" : " - FAILED, error " + Marshal.GetLastWin32Error()));
+            }
+        }
+        catch (Exception e) { Log("hotkey guard error: " + e.Message); }
+    }
+
+    static readonly System.Windows.Forms.Timer guard = CreateGuard();
+    static System.Windows.Forms.Timer CreateGuard()
+    {
+        var t = new System.Windows.Forms.Timer { Interval = 10000 };
+        t.Tick += (s, e) => { KeepWindowsHotkeyOff(false); RefreshHotkeys(Layouts()); };
+        return t;
     }
 
     static IntPtr KeyboardCallback(int nCode, IntPtr wParam, IntPtr lParam)
@@ -265,12 +355,13 @@ static class LangSwitch
             {
                 lastLayoutOfLang[(int)((long)armLayout & 0xFFFF)] = armLayout;
                 Log(app + ": " + ((long)armLayout).ToString("X8") + " -> " + ((long)cur).ToString("X8") + " switched by the app itself, nothing to do");
+                // Maybe it was Windows, not the app: make sure its hotkey is off.
+                // UA: Можливо, це була Windows, а не програма: переконатися, що її гарячу клавішу вимкнено.
+                KeepWindowsHotkeyOff(false);
                 return;
             }
             var list = Layouts();
-            bool known = true;
-            foreach (var h in list) if (!keyOfLayout.ContainsKey(h) && keyOfLayout.Count < MaxLayouts) known = false;
-            if (!known) AssignHotkeys(list);
+            RefreshHotkeys(list);
 
             int curLang = (int)((long)cur & 0xFFFF);
             lastLayoutOfLang[curLang] = cur;
@@ -288,8 +379,7 @@ static class LangSwitch
             else foreach (var h in list) if (((long)h & 0xFFFF) == next) { hkl = h; break; }
 
             PressHotkey(hkl);
-            wantHkl = hkl; wantTid = tid; checksLeft = CheckTicks;
-            check.Stop(); check.Start();
+            StartCheck(cur, hkl, tid);
             Log(app + ": " + ((long)cur).ToString("X8") + " -> " + ((long)hkl).ToString("X8"));
         }
         catch (Exception e) { Log("error: " + e.Message); }
@@ -309,19 +399,42 @@ static class LangSwitch
             Log("SendInput failed, error " + Marshal.GetLastWin32Error());
     }
 
-    // Check after a switch: wait up to 3 s for the window to show the requested layout; once, at
-    // 150 ms, press the hotkey again. Until then the requested layout counts as current
-    // (CurrentLayout), so a busy app that applies the change late (Claude desktop applied it
-    // up to 8 s late, 2026-12-04) does not make the next Ctrl+Shift pick the wrong language.
-    // UA: Перевірка після перемикання: до 3 с чекаємо, поки вікно покаже запитану розкладку; один раз,
-    // на 150 мс, гаряча клавіша натискається ще раз. До того поточною вважається запитана розкладка
-    // (CurrentLayout), тож зайнята програма, яка застосовує зміну пізно (Claude desktop - до 8 с,
-    // 2026-12-04), не змусить наступний Ctrl+Shift вибрати не ту мову.
-    const int CheckTicks = 100;
+    // Check after a switch, up to 3 s. Until it ends the requested layout counts as current
+    // (CurrentLayout), so a busy app that applies the change late does not make the next Ctrl+Shift
+    // pick the wrong language.
+    // - The window shows the requested layout: done.
+    // - It shows another layout of the requested LANGUAGE: the app chose it; accepted, nothing more is
+    //   pressed. Pressing the hotkey again here flips to the other layout of that language: in Claude
+    //   desktop "EN -> RU under Ukrainian" ended on Ukrainian Enhanced and the reverse, every time,
+    //   when the hotkey was pressed a second time at 150 ms (2026-12-04 .. 12-07).
+    // - Still the old language at 600 ms: the hotkey is pressed once more.
+    // Every change seen during the check is logged with its time, to see how slow an app is.
+    // UA: Перевірка після перемикання, до 3 с. Доки вона триває, поточною вважається запитана розкладка
+    // (CurrentLayout), тож зайнята програма, яка застосовує зміну пізно, не змусить наступний Ctrl+Shift
+    // вибрати не ту мову.
+    // - Вікно показує запитану розкладку: готово.
+    // - Показує іншу розкладку запитаної МОВИ: її вибрала програма; приймаємо, більше нічого не тиснемо.
+    //   Повторне натискання тут перемикає на іншу розкладку цієї мови: у Claude desktop "EN -> RU під
+    //   українською" щоразу закінчувалося на Ukrainian Enhanced і навпаки, коли гаряча клавіша
+    //   натискалася вдруге на 150 мс (2026-12-04 .. 12-07).
+    // - На 600 мс досі стара мова: гаряча клавіша натискається ще раз.
+    // Кожна зміна під час перевірки пишеться в журнал із часом, щоб бачити, наскільки програма повільна.
+    const int CheckMs = 3000, RetryMs = 600;
     static readonly System.Windows.Forms.Timer check = CreateCheck();
-    static IntPtr wantHkl;
+    static readonly Stopwatch checkClock = new Stopwatch();
+    static IntPtr wantHkl, fromHkl, seenHkl;
     static uint wantTid;
-    static int checksLeft;
+    static bool retried;
+
+    static int Lang(IntPtr hkl) { return (int)((long)hkl & 0xFFFF); }
+    static string Hex(IntPtr hkl) { return ((long)hkl).ToString("X8"); }
+
+    static void StartCheck(IntPtr from, IntPtr want, uint tid)
+    {
+        fromHkl = from; seenHkl = from; wantHkl = want; wantTid = tid; retried = false;
+        checkClock.Restart();
+        check.Stop(); check.Start();
+    }
 
     static System.Windows.Forms.Timer CreateCheck()
     {
@@ -330,15 +443,28 @@ static class LangSwitch
         {
             uint pid;
             if (GetWindowThreadProcessId(GetForegroundWindow(), out pid) != wantTid) { t.Stop(); return; }
+            long ms = checkClock.ElapsedMilliseconds;
             IntPtr now = GetKeyboardLayout(wantTid);
-            if (now == wantHkl)
+            if (now != seenHkl)
             {
-                if (CheckTicks - checksLeft > 10) Log("  applied after " + (CheckTicks - checksLeft) * 30 + " ms");
-                t.Stop(); return;
+                seenHkl = now;
+                if (now != wantHkl || ms > 150) Log("  +" + ms + " ms: window " + Hex(now));
             }
-            checksLeft--;
-            if (checksLeft == CheckTicks - 5) { PressHotkey(wantHkl); Log("  not applied in 150 ms, pressed again"); }
-            if (checksLeft <= 0) { Log("  FAILED, window still " + ((long)now).ToString("X8")); t.Stop(); }
+            if (now == wantHkl) { t.Stop(); return; }
+            if (Lang(now) == Lang(wantHkl))
+            {
+                // Right language, the app picked the layout: wait a little in case it settles, then accept.
+                // UA: Мова правильна, розкладку вибрала програма: трохи чекаємо, раптом зміниться, потім приймаємо.
+                if (ms >= RetryMs) { Log("  language OK, the app keeps layout " + Hex(now)); t.Stop(); }
+                return;
+            }
+            if (!retried && ms >= RetryMs && Lang(now) == Lang(fromHkl))
+            {
+                retried = true;
+                PressHotkey(wantHkl);
+                Log("  not applied in " + ms + " ms, pressed again");
+            }
+            if (ms >= CheckMs) { Log("  FAILED, window still " + Hex(now)); t.Stop(); }
         };
         return t;
     }
