@@ -205,6 +205,11 @@ static class LangSwitch
         AssignHotkeys(Layouts());
         KeepWindowsHotkeyOff(true);
         guard.Start();
+        Microsoft.Win32.SystemEvents.SessionSwitch += (s, e) =>
+        {
+            string reason = e.Reason.ToString();
+            try { ui.BeginInvoke((Action)(() => OnSessionSwitch(reason))); } catch { }
+        };
 
         ThreadPool.RegisterWaitForSingleObject(quit, (s, t) => ui.BeginInvoke((Action)Application.Exit), null, -1, true);
         Application.Run();
@@ -297,6 +302,40 @@ static class LangSwitch
             }
         }
         catch (Exception e) { Log("hotkey guard error: " + e.Message); }
+    }
+
+    // After a session change (lock / unlock, switch user, sign-in on another session, remote desktop)
+    // Windows dropped the hidden hotkeys: from 2026-12-07 22:07 every Ctrl+Shift+F13.. press did
+    // nothing until LangSwitch was restarted. So on unlock / connect / logon they are assigned again,
+    // and the Windows hotkey is re-read, at 2 s and again at 15 s (the input service may restart late).
+    // UA: Після зміни сеансу (блокування / розблокування, зміна користувача, вхід в інший сеанс,
+    // віддалений робочий стіл) Windows скидала приховані гарячі клавіші: з 2026-12-07 22:07 кожне
+    // натискання Ctrl+Shift+F13.. нічого не робило, доки LangSwitch не перезапустили. Тому після
+    // розблокування / підключення / входу вони призначаються знову, а налаштування гарячої клавіші
+    // Windows перечитується, на 2 с і ще раз на 15 с (служба введення може перезапуститися пізно).
+    static readonly System.Windows.Forms.Timer heal = CreateHeal();
+    static int healStep;
+    static System.Windows.Forms.Timer CreateHeal()
+    {
+        var t = new System.Windows.Forms.Timer();
+        t.Tick += (s, e) =>
+        {
+            t.Stop();
+            AssignHotkeys(Layouts());
+            KeepWindowsHotkeyOff(true);
+            if (++healStep < 2) { t.Interval = 13000; t.Start(); }
+        };
+        return t;
+    }
+
+    static void OnSessionSwitch(string reason)
+    {
+        Log("session: " + reason);
+        if (reason == "SessionUnlock" || reason == "ConsoleConnect" || reason == "RemoteConnect"
+            || reason == "SessionLogon" || reason == "SessionRemoteControl")
+        {
+            healStep = 0; heal.Stop(); heal.Interval = 2000; heal.Start();
+        }
     }
 
     static readonly System.Windows.Forms.Timer guard = CreateGuard();
@@ -509,8 +548,11 @@ static class LangSwitch
             if (!retried && ms >= RetryMs && Lang(now) == Lang(fromHkl))
             {
                 retried = true;
+                // The hidden hotkeys may have been dropped (session change): assign them again first.
+                // UA: Приховані гарячі клавіші могли скинутися (зміна сеансу): спочатку призначити знову.
+                Log("  not applied in " + ms + " ms, re-assigning the hotkeys and pressing again");
+                AssignHotkeys(Layouts());
                 PressHotkey(wantHkl);
-                Log("  not applied in " + ms + " ms, pressed again");
             }
             if (ms >= CheckMs) { Log("  FAILED, window still " + Hex(now)); t.Stop(); }
         };
