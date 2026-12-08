@@ -167,11 +167,18 @@ static class LangSwitch
         return t;
     }
 
-    // Layout of the thread; while our last switch is still being applied, the one we asked for.
-    // UA: Розкладка потоку; поки наше останнє перемикання ще застосовується - та, яку ми запросили.
+    // Layout of the thread. / UA: Розкладка потоку.
     static IntPtr CurrentLayout(uint tid)
     {
-        return (check.Enabled && wantTid == tid) ? wantHkl : GetKeyboardLayout(tid);
+        // The requested layout is no longer taken as current while a switch is pending: a late apply
+        // was never seen in the log (2026-12-05..08, every applied switch landed within ~60 ms), but
+        // when Claude desktop ignored a switch, every second Ctrl+Shift was wasted switching "back"
+        // to the language the window still had.
+        // UA: Запитана розкладка більше не вважається поточною, поки перемикання не застосовано:
+        // пізнього застосування в журналі не було жодного разу (2026-12-05..08, усі перемикання за
+        // ~60 мс), а коли Claude desktop ігнорував перемикання, кожен другий Ctrl+Shift марно
+        // перемикав "назад" на мову, яка й так була у вікні.
+        return GetKeyboardLayout(tid);
     }
 
     static bool AnyCtrl { get { return lCtrl || rCtrl; } }
@@ -444,26 +451,18 @@ static class LangSwitch
             Log("SendInput failed, error " + Marshal.GetLastWin32Error());
     }
 
-    // Check after a switch, up to 3 s. Until it ends the requested layout counts as current
-    // (CurrentLayout), so a busy app that applies the change late does not make the next Ctrl+Shift
-    // pick the wrong language.
+    // Check after a switch, up to 3 s.
     // - The window shows the requested layout: done.
     // - It shows another layout of the requested LANGUAGE: the app chose it; accepted, nothing more is
-    //   pressed. Pressing the hotkey again here flips to the other layout of that language: in Claude
-    //   desktop "EN -> RU under Ukrainian" ended on Ukrainian Enhanced and the reverse, every time,
-    //   when the hotkey was pressed a second time at 150 ms (2026-12-04 .. 12-07).
-    // - Still the old language at 600 ms: the hotkey is pressed once more.
-    // Every change seen during the check is logged with its time, to see how slow an app is.
-    // UA: Перевірка після перемикання, до 3 с. Доки вона триває, поточною вважається запитана розкладка
-    // (CurrentLayout), тож зайнята програма, яка застосовує зміну пізно, не змусить наступний Ctrl+Shift
-    // вибрати не ту мову.
+    //   pressed (pressing the same key again flipped Claude desktop to the other layout, 2026-12-07).
+    // - Still the old language at 600 ms: the key of another layout of that language is pressed once.
+    // Every change seen during the check is logged with its time.
+    // UA: Перевірка після перемикання, до 3 с.
     // - Вікно показує запитану розкладку: готово.
-    // - Показує іншу розкладку запитаної МОВИ: її вибрала програма; приймаємо, більше нічого не тиснемо.
-    //   Повторне натискання тут перемикає на іншу розкладку цієї мови: у Claude desktop "EN -> RU під
-    //   українською" щоразу закінчувалося на Ukrainian Enhanced і навпаки, коли гаряча клавіша
-    //   натискалася вдруге на 150 мс (2026-12-04 .. 12-07).
-    // - На 600 мс досі стара мова: гаряча клавіша натискається ще раз.
-    // Кожна зміна під час перевірки пишеться в журнал із часом, щоб бачити, наскільки програма повільна.
+    // - Показує іншу розкладку запитаної МОВИ: її вибрала програма; приймаємо, більше нічого не тиснемо
+    //   (повторне натискання тієї ж клавіші перекидало Claude desktop на іншу розкладку, 2026-12-07).
+    // - На 600 мс досі стара мова: один раз натискається клавіша іншої розкладки цієї мови.
+    // Кожна зміна під час перевірки пишеться в журнал із часом.
     const int CheckMs = 3000, RetryMs = 600;
     static readonly System.Windows.Forms.Timer check = CreateCheck();
     static readonly Stopwatch checkClock = new Stopwatch();
@@ -516,8 +515,17 @@ static class LangSwitch
             if (!retried && ms >= RetryMs && Lang(now) == Lang(fromHkl))
             {
                 retried = true;
-                PressHotkey(wantHkl);
-                Log("  not applied in " + ms + " ms, pressed again");
+                // Ask for another layout of the same language: in Claude desktop the request for
+                // "Russian under Ukrainian" was sometimes ignored, while the one for Ukrainian Enhanced
+                // always switched the language (2026-12-08 14:29 .. 14:31); the check accepts any
+                // layout of the requested language.
+                // UA: Просимо іншу розкладку тієї ж мови: у Claude desktop запит на "російську під
+                // українською" інколи ігнорувався, а на Ukrainian Enhanced мова перемикалася завжди
+                // (2026-12-08 14:29 .. 14:31); перевірка приймає будь-яку розкладку запитаної мови.
+                IntPtr alt = wantHkl;
+                foreach (var h in Layouts()) if (Lang(h) == Lang(wantHkl) && h != wantHkl && keyOfLayout.ContainsKey(h)) { alt = h; break; }
+                PressHotkey(alt);
+                Log("  not applied in " + ms + " ms, pressed " + (alt == wantHkl ? "again" : "the key of " + Hex(alt) + " instead"));
             }
             if (ms >= CheckMs) { Log("  FAILED, window still " + Hex(now)); t.Stop(); }
         };
