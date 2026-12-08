@@ -430,19 +430,64 @@ static class LangSwitch
             if (lastLayoutOfLang.TryGetValue(next, out remembered) && Array.IndexOf(list, remembered) >= 0) hkl = remembered;
             else foreach (var h in list) if (((long)h & 0xFFFF) == next) { hkl = h; break; }
 
-            PressHotkey(hkl);
-            StartCheck(cur, hkl, tid, fgTid, focus);
-            Log(app + ": " + ((long)cur).ToString("X8") + " -> " + ((long)hkl).ToString("X8"));
+            ushort key = KeyFor(pid, hkl);
+            if (key == 0) { Log("no hotkey for " + Hex(hkl)); return; }
+            PressKey(key);
+            StartCheck(cur, hkl, tid, fgTid, focus, pid);
+            ushort normalKey;
+            keyOfLayout.TryGetValue(hkl, out normalKey);
+            Log(app + ": " + ((long)cur).ToString("X8") + " -> " + ((long)hkl).ToString("X8") + (key != normalKey ? " (learned key " + KeyName(key) + ")" : ""));
         }
         catch (Exception e) { Log("error: " + e.Message); }
     }
 
     // Ctrl+Shift+F13.. for the layout, sent as left Ctrl / left Shift; all physical keys are up by now.
     // UA: Ctrl+Shift+F13.. для розкладки, через лівий Ctrl / лівий Shift; фізичні клавіші вже відпущені.
+    // Which hidden key actually gives which layout, learned per process. In Claude desktop the keys of
+    // the two Ukrainian layouts act swapped: the key of Ukrainian Enhanced gives "Russian under
+    // Ukrainian" within ~60 ms and the key of "Russian under Ukrainian" gives Ukrainian Enhanced late or
+    // not at all (2026-12-04..08). So when a key is seen to give another layout of the same language, it
+    // is remembered for that process and used next time; the first miss costs one retry.
+    // UA: Яка прихована клавіша насправді дає яку розкладку - запам'ятовується для кожного процесу.
+    // У Claude desktop клавіші двох українських розкладок діють навпаки: клавіша Ukrainian Enhanced дає
+    // "російську під українською" за ~60 мс, а клавіша "російської під українською" дає Ukrainian
+    // Enhanced пізно або ніяк (2026-12-04..08). Тож коли видно, що клавіша дала іншу розкладку тієї ж
+    // мови, це запам'ятовується для процесу і використовується надалі; перший промах коштує один повтор.
+    static readonly Dictionary<uint, Dictionary<IntPtr, ushort>> learnedKey = new Dictionary<uint, Dictionary<IntPtr, ushort>>();
+    static ushort lastKey;
+    static string KeyName(ushort vk) { return "F" + (13 + vk - VK_F13); }
+
+    static ushort KeyFor(uint pid, IntPtr hkl)
+    {
+        Dictionary<IntPtr, ushort> m; ushort k;
+        if (learnedKey.TryGetValue(pid, out m) && m.TryGetValue(hkl, out k)) return k;
+        return keyOfLayout.TryGetValue(hkl, out k) ? k : (ushort)0;
+    }
+
+    static void Learn(uint pid, IntPtr hkl, ushort key)
+    {
+        if (key == 0) return;
+        Dictionary<IntPtr, ushort> m;
+        if (!learnedKey.TryGetValue(pid, out m)) learnedKey[pid] = m = new Dictionary<IntPtr, ushort>();
+        ushort old;
+        bool had = m.TryGetValue(hkl, out old);
+        m[hkl] = key;
+        ushort normal;
+        keyOfLayout.TryGetValue(hkl, out normal);
+        if ((had && old != key) || (!had && key != normal))
+            Log("  learned: in this app " + KeyName(key) + " gives " + Hex(hkl));
+    }
+
     static void PressHotkey(IntPtr hkl)
     {
         ushort fk;
         if (!keyOfLayout.TryGetValue(hkl, out fk)) { Log("no hotkey for " + ((long)hkl).ToString("X8")); return; }
+        PressKey(fk);
+    }
+
+    static void PressKey(ushort fk)
+    {
+        lastKey = fk;
         ushort[] vks = { 0xA2, 0xA0, fk, fk, 0xA0, 0xA2 };
         var inputs = new INPUT[vks.Length];
         for (int i = 0; i < vks.Length; i++)
@@ -455,15 +500,15 @@ static class LangSwitch
     // - The window shows the requested layout: done.
     // - It shows another layout of the requested LANGUAGE: the app chose it; accepted, nothing more is
     //   pressed (pressing the same key again flipped Claude desktop to the other layout, 2026-12-07).
-    // - Still the old language at 600 ms: the key of another layout of that language is pressed once.
+    // - Still the old language at 300 ms: another key of that language is pressed once.
     // Every change seen during the check is logged with its time.
     // UA: Перевірка після перемикання, до 3 с.
     // - Вікно показує запитану розкладку: готово.
     // - Показує іншу розкладку запитаної МОВИ: її вибрала програма; приймаємо, більше нічого не тиснемо
     //   (повторне натискання тієї ж клавіші перекидало Claude desktop на іншу розкладку, 2026-12-07).
-    // - На 600 мс досі стара мова: один раз натискається клавіша іншої розкладки цієї мови.
+    // - На 300 мс досі стара мова: один раз натискається інша клавіша цієї мови.
     // Кожна зміна під час перевірки пишеться в журнал із часом.
-    const int CheckMs = 3000, RetryMs = 600;
+    const int CheckMs = 3000, RetryMs = 300;
     static readonly System.Windows.Forms.Timer check = CreateCheck();
     static readonly Stopwatch checkClock = new Stopwatch();
     static IntPtr wantHkl, fromHkl, seenHkl, wantFocus;
@@ -473,8 +518,10 @@ static class LangSwitch
     static int Lang(IntPtr hkl) { return (int)((long)hkl & 0xFFFF); }
     static string Hex(IntPtr hkl) { return ((long)hkl).ToString("X8"); }
 
-    static void StartCheck(IntPtr from, IntPtr want, uint tid, uint fgTid, IntPtr focus)
+    static uint wantPid;
+    static void StartCheck(IntPtr from, IntPtr want, uint tid, uint fgTid, IntPtr focus, uint pid)
     {
+        wantPid = pid;
         fromHkl = from; seenHkl = from; wantHkl = want; wantTid = tid; wantFgTid = fgTid; wantFocus = focus;
         retried = false; posted = false;
         checkClock.Restart();
@@ -493,6 +540,7 @@ static class LangSwitch
             if (now != seenHkl)
             {
                 seenHkl = now;
+                if (Lang(now) == Lang(wantHkl)) Learn(wantPid, now, lastKey);
                 if (now != wantHkl || ms > 150) Log("  +" + ms + " ms: window " + Hex(now));
             }
             if (now == wantHkl) { t.Stop(); return; }
@@ -522,10 +570,11 @@ static class LangSwitch
                 // UA: Просимо іншу розкладку тієї ж мови: у Claude desktop запит на "російську під
                 // українською" інколи ігнорувався, а на Ukrainian Enhanced мова перемикалася завжди
                 // (2026-12-08 14:29 .. 14:31); перевірка приймає будь-яку розкладку запитаної мови.
-                IntPtr alt = wantHkl;
-                foreach (var h in Layouts()) if (Lang(h) == Lang(wantHkl) && h != wantHkl && keyOfLayout.ContainsKey(h)) { alt = h; break; }
-                PressHotkey(alt);
-                Log("  not applied in " + ms + " ms, pressed " + (alt == wantHkl ? "again" : "the key of " + Hex(alt) + " instead"));
+                // Another key of the same language than the one just pressed. / UA: Інша клавіша тієї ж мови, ніж щойно натиснута.
+                ushort altKey = lastKey;
+                foreach (var kv in keyOfLayout) if (Lang(kv.Key) == Lang(wantHkl) && kv.Value != lastKey) { altKey = kv.Value; break; }
+                Log("  not applied in " + ms + " ms, pressing " + KeyName(altKey) + (altKey == lastKey ? " again" : " instead"));
+                PressKey(altKey);
             }
             if (ms >= CheckMs) { Log("  FAILED, window still " + Hex(now)); t.Stop(); }
         };
